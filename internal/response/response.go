@@ -39,8 +39,17 @@ func Error(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
-// FromError преобразует ошибку сервиса в HTTP-ответ: AppError — в 400/404/409,
-// любую другую ошибку — в 500.
+// statusByKind сопоставляет вид ошибки и HTTP-код.
+var statusByKind = map[apperror.Kind]int{
+	apperror.KindValidation:   http.StatusBadRequest,
+	apperror.KindUnauthorized: http.StatusUnauthorized,
+	apperror.KindForbidden:    http.StatusForbidden,
+	apperror.KindNotFound:     http.StatusNotFound,
+	apperror.KindConflict:     http.StatusConflict,
+	apperror.KindUnavailable:  http.StatusServiceUnavailable,
+}
+
+// FromError преобразует ошибку в HTTP-ответ; неизвестные ошибки дают 500.
 func FromError(w http.ResponseWriter, err error) {
 	var appErr *apperror.AppError
 	if !errors.As(err, &appErr) {
@@ -48,15 +57,9 @@ func FromError(w http.ResponseWriter, err error) {
 		Error(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Внутренняя ошибка сервера")
 		return
 	}
-
-	status := http.StatusInternalServerError
-	switch appErr.Kind {
-	case apperror.KindValidation:
-		status = http.StatusBadRequest
-	case apperror.KindNotFound:
-		status = http.StatusNotFound
-	case apperror.KindConflict:
-		status = http.StatusConflict
+	status, ok := statusByKind[appErr.Kind]
+	if !ok {
+		status = http.StatusInternalServerError
 	}
 	Error(w, status, appErr.Code, appErr.Message)
 }
