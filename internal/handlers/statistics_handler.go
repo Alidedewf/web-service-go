@@ -3,7 +3,6 @@ package handlers
 import (
 	"net/http"
 
-	"library-management-api/internal/response"
 	"library-management-api/internal/services"
 )
 
@@ -19,5 +18,6 @@ func NewStatisticsHandler(svc *services.StatisticsService) *StatisticsHandler {
 
 // Get обрабатывает GET /api/statistics.
 func (h *StatisticsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	response.Success(w, http.StatusOK, h.svc.Get())
+	stats, err := h.svc.Get(r.Context())
+	reply(w, http.StatusOK, stats, err)
 }

@@ -1,12 +1,16 @@
 package services
 
 import (
+	"context"
+	"database/sql"
 	"math"
-	"sort"
 	"time"
 
-	"library-management-api/internal/storage"
+	"library-management-api/internal/repository"
 )
+
+// topBooksLimit — сколько книг показывать в рейтинге.
+const topBooksLimit = 3
 
 // TopBook — книга из рейтинга самых выдаваемых.
 type TopBook struct {
@@ -16,7 +20,7 @@ type TopBook struct {
 	LoanCount int    `json:"loanCount"`
 }
 
-// Statistics — сводка по библиотеке, вычисляемая из текущих данных.
+// Statistics — сводка по библиотеке, вычисляемая из данных PostgreSQL.
 type Statistics struct {
 	TotalBooks          int       `json:"totalBooks"`
 	TotalCopies         int       `json:"totalCopies"`
@@ -26,89 +30,64 @@ type Statistics struct {
 	ActiveLoans         int       `json:"activeLoans"`
 	OverdueLoans        int       `json:"overdueLoans"`
 	TopBooks            []TopBook `json:"topBooks"`
-
-	Year int `json:"year"`
+	Year                int       `json:"year"`
 	// LoansByMonth — выдачи за текущий год: индекс 0 — январь, 11 — декабрь.
 	LoansByMonth [12]int `json:"loansByMonth"`
 }
 
-const topBooksLimit = 3
-
 // StatisticsService вычисляет статистику.
 type StatisticsService struct {
-	store *storage.Memory
+	store *repository.Store
 	now   func() time.Time
 }
 
 // NewStatisticsService создаёт сервис статистики.
-func NewStatisticsService(store *storage.Memory) *StatisticsService {
+func NewStatisticsService(store *repository.Store) *StatisticsService {
 	return &StatisticsService{store: store, now: time.Now}
 }
 
-// Get собирает статистику за один проход по данным.
-func (s *StatisticsService) Get() Statistics {
-	s.store.RLock()
-	defer s.store.RUnlock()
+// readOnlySnapshot — согласованный снимок данных для статистики.
+var readOnlySnapshot = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 
+// Get собирает статистику несколькими агрегирующими SQL-запросами.
+func (s *StatisticsService) Get(ctx context.Context) (Statistics, error) {
 	now := s.now()
 	stats := Statistics{Year: now.Year()}
 
-	books := s.store.AllBooks()
-	stats.TotalBooks = len(books)
-	for _, b := range books {
-		stats.TotalCopies += b.TotalCopies
-		stats.AvailableCopies += b.AvailableCopies
-	}
-	stats.AvailabilityPercent = percent(stats.AvailableCopies, stats.TotalCopies)
-
-	stats.TotalReaders = len(s.store.AllReaders())
-
-	loanCounts := make(map[int]int)
-	for _, loan := range s.store.AllLoans() {
-		loanCounts[loan.BookID]++
-
-		if !loan.IsReturned {
-			stats.ActiveLoans++
-		}
-		if isOverdue(loan, now) {
-			stats.OverdueLoans++
-		}
-		if loan.BorrowedAt.Year() == now.Year() {
-			stats.LoansByMonth[loan.BorrowedAt.Month()-1]++
-		}
-	}
-
-	stats.TopBooks = topBooks(s.store, loanCounts, topBooksLimit)
-	return stats
-}
-
-// topBooks строит рейтинг книг по числу выдач (при равенстве — по ID).
-func topBooks(store *storage.Memory, counts map[int]int, limit int) []TopBook {
-	result := []TopBook{}
-	for bookID, count := range counts {
-		book, err := store.GetBook(bookID)
+	err := s.store.WithTx(ctx, readOnlySnapshot, func(tx *repository.Store) error {
+		books, err := tx.Stats.BookTotals(ctx)
 		if err != nil {
-			continue
+			return err
 		}
-		result = append(result, TopBook{
-			BookID:    book.ID,
-			Title:     book.Title,
-			Author:    book.Author,
-			LoanCount: count,
-		})
-	}
+		stats.TotalBooks = books.Titles
+		stats.TotalCopies = books.TotalCopies
+		stats.AvailableCopies = books.AvailableCopies
+		stats.AvailabilityPercent = percent(books.AvailableCopies, books.TotalCopies)
 
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].LoanCount != result[j].LoanCount {
-			return result[i].LoanCount > result[j].LoanCount
+		if stats.TotalReaders, err = tx.Stats.ReaderCount(ctx); err != nil {
+			return err
 		}
-		return result[i].BookID < result[j].BookID
+
+		loans, err := tx.Stats.LoanTotals(ctx, now)
+		if err != nil {
+			return err
+		}
+		stats.ActiveLoans = loans.Active
+		stats.OverdueLoans = loans.Overdue
+
+		top, err := tx.Stats.TopBooks(ctx, topBooksLimit)
+		if err != nil {
+			return err
+		}
+		stats.TopBooks = make([]TopBook, 0, len(top))
+		for _, row := range top {
+			stats.TopBooks = append(stats.TopBooks, TopBook(row))
+		}
+
+		stats.LoansByMonth, err = tx.Stats.LoansByMonth(ctx, now.Year(), now.Location())
+		return err
 	})
-
-	if len(result) > limit {
-		result = result[:limit]
-	}
-	return result
+	return stats, err
 }
 
 // percent возвращает долю part от total в процентах с точностью до сотых.

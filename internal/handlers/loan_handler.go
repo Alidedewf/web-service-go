@@ -19,12 +19,14 @@ func NewLoanHandler(svc *services.LoanService) *LoanHandler {
 
 // GetAll обрабатывает GET /api/loans.
 func (h *LoanHandler) GetAll(w http.ResponseWriter, r *http.Request) {
-	response.Success(w, http.StatusOK, h.svc.GetAll())
+	loans, err := h.svc.GetAll(r.Context())
+	reply(w, http.StatusOK, loans, err)
 }
 
 // GetActive обрабатывает GET /api/loans/active.
 func (h *LoanHandler) GetActive(w http.ResponseWriter, r *http.Request) {
-	response.Success(w, http.StatusOK, h.svc.GetActive())
+	loans, err := h.svc.GetActive(r.Context())
+	reply(w, http.StatusOK, loans, err)
 }
 
 // GetByID обрабатывает GET /api/loans/{id}.
@@ -34,12 +36,8 @@ func (h *LoanHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	loan, err := h.svc.GetByID(id)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, loan)
+	loan, err := h.svc.GetByID(r.Context(), id)
+	reply(w, http.StatusOK, loan, err)
 }
 
 // Create обрабатывает POST /api/loans.
@@ -49,12 +47,8 @@ func (h *LoanHandler) Create(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	loan, err := h.svc.Create(&input)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusCreated, loan)
+	loan, err := h.svc.Create(r.Context(), &input)
+	reply(w, http.StatusCreated, loan, err)
 }
 
 // Return обрабатывает PUT /api/loans/{id}/return.
@@ -64,10 +58,6 @@ func (h *LoanHandler) Return(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	loan, err := h.svc.Return(id)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, loan)
+	loan, err := h.svc.Return(r.Context(), id)
+	reply(w, http.StatusOK, loan, err)
 }

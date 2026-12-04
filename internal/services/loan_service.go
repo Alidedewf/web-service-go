@@ -1,11 +1,12 @@
 package services
 
 import (
+	"context"
 	"time"
 
 	"library-management-api/internal/apperror"
 	"library-management-api/internal/models"
-	"library-management-api/internal/storage"
+	"library-management-api/internal/repository"
 )
 
 // LoanInput — данные для выдачи книги.
@@ -16,128 +17,119 @@ type LoanInput struct {
 
 // LoanService реализует выдачу и возврат книг.
 type LoanService struct {
-	store *storage.Memory
-
-	// now подменяется в тестах, чтобы управлять текущим временем.
-	now func() time.Time
+	store *repository.Store
+	now   func() time.Time
 }
 
 // NewLoanService создаёт сервис выдач.
-func NewLoanService(store *storage.Memory) *LoanService {
+func NewLoanService(store *repository.Store) *LoanService {
 	return &LoanService{store: store, now: time.Now}
 }
 
 // GetAll возвращает все выдачи.
-func (s *LoanService) GetAll() []models.Loan {
-	s.store.RLock()
-	defer s.store.RUnlock()
-
-	return s.store.AllLoans()
+func (s *LoanService) GetAll(ctx context.Context) ([]models.Loan, error) {
+	return s.store.Loans.List(ctx)
 }
 
 // GetActive возвращает невозвращённые выдачи.
-func (s *LoanService) GetActive() []models.Loan {
-	s.store.RLock()
-	defer s.store.RUnlock()
-
-	result := []models.Loan{}
-	for _, loan := range s.store.AllLoans() {
-		if !loan.IsReturned {
-			result = append(result, loan)
-		}
-	}
-	return result
+func (s *LoanService) GetActive(ctx context.Context) ([]models.Loan, error) {
+	return s.store.Loans.ListActive(ctx)
 }
 
 // GetByID возвращает выдачу по ID.
-func (s *LoanService) GetByID(id int) (*models.Loan, error) {
-	s.store.RLock()
-	defer s.store.RUnlock()
-
-	loan, err := s.store.GetLoan(id)
+func (s *LoanService) GetByID(ctx context.Context, id int) (*models.Loan, error) {
+	loan, err := s.store.Loans.Get(ctx, id)
 	if err != nil {
-		return nil, loanNotFound()
+		return nil, notFoundAs(err, loanNotFound)
 	}
 	return loan, nil
 }
 
-// Create выдаёт книгу читателю. Все бизнес-правила проверяются
-// под одной блокировкой.
-func (s *LoanService) Create(input *LoanInput) (*models.Loan, error) {
+// Create выдаёт книгу читателю. Проверки и изменения выполняются в одной
+// транзакции с блокировкой строк книги и читателя.
+func (s *LoanService) Create(ctx context.Context, input *LoanInput) (*models.Loan, error) {
 	if input.BookID < 1 || input.ReaderID < 1 {
 		return nil, apperror.Validation("VALIDATION_ERROR",
 			"Поля bookId и readerId обязательны и должны быть положительными")
 	}
 
-	s.store.Lock()
-	defer s.store.Unlock()
+	var loan *models.Loan
+	err := s.store.WithTx(ctx, nil, func(tx *repository.Store) error {
+		book, err := tx.Books.GetForUpdate(ctx, input.BookID)
+		if err != nil {
+			return notFoundAs(err, bookNotFound)
+		}
 
-	book, err := s.store.GetBook(input.BookID)
+		reader, err := tx.Readers.GetForUpdate(ctx, input.ReaderID)
+		if err != nil {
+			return notFoundAs(err, readerNotFound)
+		}
+		if !reader.IsActive {
+			return apperror.Conflict("READER_INACTIVE", "Читатель неактивен")
+		}
+
+		active, err := tx.Loans.CountActiveByReader(ctx, reader.ID)
+		if err != nil {
+			return err
+		}
+		if active >= MaxActiveLoansPerReader {
+			return apperror.Conflict("LOAN_LIMIT_EXCEEDED",
+				"У читателя уже максимальное количество книг на руках")
+		}
+
+		if err := takeCopy(book); err != nil {
+			return err
+		}
+		if err := tx.Books.Update(ctx, book); err != nil {
+			return err
+		}
+
+		now := s.now().Truncate(time.Second)
+		loan = &models.Loan{
+			BookID:     book.ID,
+			ReaderID:   reader.ID,
+			BorrowedAt: now,
+			DueDate:    now.AddDate(0, 0, LoanPeriodDays),
+		}
+		return tx.Loans.Create(ctx, loan)
+	})
 	if err != nil {
-		return nil, bookNotFound()
-	}
-
-	reader, err := s.store.GetReader(input.ReaderID)
-	if err != nil {
-		return nil, readerNotFound()
-	}
-	if !reader.IsActive {
-		return nil, apperror.Conflict("READER_INACTIVE", "Читатель неактивен")
-	}
-
-	if countActiveLoans(s.store, reader.ID) >= MaxActiveLoansPerReader {
-		return nil, apperror.Conflict("LOAN_LIMIT_EXCEEDED",
-			"У читателя уже максимальное количество книг на руках")
-	}
-
-	if err := takeCopy(book); err != nil {
 		return nil, err
 	}
-
-	now := s.now().Truncate(time.Second)
-	loan := &models.Loan{
-		BookID:     book.ID,
-		ReaderID:   reader.ID,
-		BorrowedAt: now,
-		DueDate:    now.AddDate(0, 0, LoanPeriodDays),
-	}
-
-	if err := s.store.SaveBook(book); err != nil {
-		return nil, err
-	}
-	s.store.AddLoan(loan)
 	return loan, nil
 }
 
-// Return оформляет возврат книги; повторный возврат запрещён.
-func (s *LoanService) Return(id int) (*models.Loan, error) {
-	s.store.Lock()
-	defer s.store.Unlock()
+// Return оформляет возврат книги в одной транзакции; повторный возврат запрещён.
+func (s *LoanService) Return(ctx context.Context, id int) (*models.Loan, error) {
+	var loan *models.Loan
+	err := s.store.WithTx(ctx, nil, func(tx *repository.Store) error {
+		var err error
+		loan, err = tx.Loans.GetForUpdate(ctx, id)
+		if err != nil {
+			return notFoundAs(err, loanNotFound)
+		}
+		if loan.IsReturned {
+			return apperror.Conflict("LOAN_ALREADY_RETURNED", "Книга по этой выдаче уже возвращена")
+		}
 
-	loan, err := s.store.GetLoan(id)
+		book, err := tx.Books.GetForUpdate(ctx, loan.BookID)
+		if err != nil {
+			return err
+		}
+		returnCopy(book)
+		if err := tx.Books.Update(ctx, book); err != nil {
+			return err
+		}
+
+		returnedAt := s.now().Truncate(time.Second)
+		if err := tx.Loans.MarkReturned(ctx, loan.ID, returnedAt); err != nil {
+			return err
+		}
+		loan.ReturnedAt = &returnedAt
+		loan.IsReturned = true
+		return nil
+	})
 	if err != nil {
-		return nil, loanNotFound()
-	}
-
-	if loan.IsReturned {
-		return nil, apperror.Conflict("LOAN_ALREADY_RETURNED", "Книга по этой выдаче уже возвращена")
-	}
-
-	book, err := s.store.GetBook(loan.BookID)
-	if err != nil {
-		return nil, err
-	}
-
-	returnCopy(book)
-
-	returnedAt := s.now().Truncate(time.Second)
-	loan.ReturnedAt = &returnedAt
-	loan.IsReturned = true
-
-	if err := s.store.SaveBook(book); err != nil {
-		return nil, err
-	}
-	if err := s.store.SaveLoan(loan); err != nil {
 		return nil, err
 	}
 	return loan, nil
@@ -152,15 +144,7 @@ func takeCopy(book *models.Book) error {
 	return nil
 }
 
+// returnCopy возвращает экземпляр в фонд.
 func returnCopy(book *models.Book) {
 	book.AvailableCopies++
-}
-
-// isOverdue сообщает, что выдача активна, а срок возврата прошёл.
-func isOverdue(loan models.Loan, now time.Time) bool {
-	return !loan.IsReturned && now.After(loan.DueDate)
-}
-
-func loanNotFound() error {
-	return apperror.NotFound("LOAN_NOT_FOUND", "Выдача не найдена")
 }

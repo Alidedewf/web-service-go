@@ -19,7 +19,8 @@ func NewReaderHandler(svc *services.ReaderService) *ReaderHandler {
 
 // GetAll обрабатывает GET /api/readers; параметр name — поиск по имени.
 func (h *ReaderHandler) GetAll(w http.ResponseWriter, r *http.Request) {
-	response.Success(w, http.StatusOK, h.svc.GetAll(r.URL.Query().Get("name")))
+	readers, err := h.svc.GetAll(r.Context(), r.URL.Query().Get("name"))
+	reply(w, http.StatusOK, readers, err)
 }
 
 // GetByID обрабатывает GET /api/readers/{id}.
@@ -29,12 +30,8 @@ func (h *ReaderHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	reader, err := h.svc.GetByID(id)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, reader)
+	reader, err := h.svc.GetByID(r.Context(), id)
+	reply(w, http.StatusOK, reader, err)
 }
 
 // Create обрабатывает POST /api/readers.
@@ -44,12 +41,8 @@ func (h *ReaderHandler) Create(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	reader, err := h.svc.Create(&input)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusCreated, reader)
+	reader, err := h.svc.Create(r.Context(), &input)
+	reply(w, http.StatusCreated, reader, err)
 }
 
 // Update обрабатывает PUT /api/readers/{id}.
@@ -64,12 +57,8 @@ func (h *ReaderHandler) Update(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	reader, err := h.svc.Update(id, &input)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, reader)
+	reader, err := h.svc.Update(r.Context(), id, &input)
+	reply(w, http.StatusOK, reader, err)
 }
 
 // Delete обрабатывает DELETE /api/readers/{id}.
@@ -79,11 +68,8 @@ func (h *ReaderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	if err := h.svc.Delete(id); err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, map[string]int{"deletedId": id})
+	err = h.svc.Delete(r.Context(), id)
+	reply(w, http.StatusOK, map[string]int{"deletedId": id}, err)
 }
 
 // Loans обрабатывает GET /api/readers/{id}/loans.
@@ -93,10 +79,6 @@ func (h *ReaderHandler) Loans(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	loans, err := h.svc.Loans(id)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, loans)
+	loans, err := h.svc.Loans(r.Context(), id)
+	reply(w, http.StatusOK, loans, err)
 }

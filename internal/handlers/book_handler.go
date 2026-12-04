@@ -22,7 +22,8 @@ func NewBookHandler(svc *services.BookService) *BookHandler {
 
 // GetAll обрабатывает GET /api/books.
 func (h *BookHandler) GetAll(w http.ResponseWriter, r *http.Request) {
-	response.Success(w, http.StatusOK, h.svc.GetAll())
+	books, err := h.svc.GetAll(r.Context())
+	reply(w, http.StatusOK, books, err)
 }
 
 // GetByID обрабатывает GET /api/books/{id}.
@@ -32,12 +33,8 @@ func (h *BookHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	book, err := h.svc.GetByID(id)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, book)
+	book, err := h.svc.GetByID(r.Context(), id)
+	reply(w, http.StatusOK, book, err)
 }
 
 // Create обрабатывает POST /api/books.
@@ -47,11 +44,8 @@ func (h *BookHandler) Create(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	if err := h.svc.Create(&book); err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusCreated, book)
+	err := h.svc.Create(r.Context(), &book)
+	reply(w, http.StatusCreated, book, err)
 }
 
 // Update обрабатывает PUT /api/books/{id}.
@@ -66,12 +60,8 @@ func (h *BookHandler) Update(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	book, err := h.svc.Update(id, &input)
-	if err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, book)
+	book, err := h.svc.Update(r.Context(), id, &input)
+	reply(w, http.StatusOK, book, err)
 }
 
 // Delete обрабатывает DELETE /api/books/{id}.
@@ -81,17 +71,14 @@ func (h *BookHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		response.FromError(w, err)
 		return
 	}
-	if err := h.svc.Delete(id); err != nil {
-		response.FromError(w, err)
-		return
-	}
-	response.Success(w, http.StatusOK, map[string]int{"deletedId": id})
+	err = h.svc.Delete(r.Context(), id)
+	reply(w, http.StatusOK, map[string]int{"deletedId": id}, err)
 }
 
 // Search обрабатывает GET /api/books/search?title=&author=&genre=&year=.
 func (h *BookHandler) Search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	filter := services.BookFilter{
+	filter := models.BookFilter{
 		Title:  q.Get("title"),
 		Author: q.Get("author"),
 		Genre:  q.Get("genre"),
@@ -104,5 +91,6 @@ func (h *BookHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.Year = year
 	}
-	response.Success(w, http.StatusOK, h.svc.Search(filter))
+	books, err := h.svc.Search(r.Context(), filter)
+	reply(w, http.StatusOK, books, err)
 }

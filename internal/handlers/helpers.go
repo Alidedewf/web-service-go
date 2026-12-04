@@ -1,4 +1,4 @@
-// Package handlers содержит HTTP-обработчики: разбор запроса, вызов сервиса, ответ.
+// Package handlers содержит HTTP-обработчики.
 package handlers
 
 import (
@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"library-management-api/internal/apperror"
+	"library-management-api/internal/response"
 )
 
 // maxBodyBytes ограничивает размер тела запроса (1 МБ).
@@ -36,9 +37,17 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		}
 		return apperror.Validation("INVALID_JSON", "Некорректный JSON: "+err.Error())
 	}
-
 	if dec.More() {
 		return apperror.Validation("INVALID_JSON", "Тело запроса должно содержать один JSON-объект")
 	}
 	return nil
+}
+
+// reply отправляет результат или ошибку.
+func reply(w http.ResponseWriter, status int, result any, err error) {
+	if err != nil {
+		response.FromError(w, err)
+		return
+	}
+	response.Success(w, status, result)
 }
